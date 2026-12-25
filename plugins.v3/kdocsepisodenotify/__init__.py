@@ -55,8 +55,12 @@ MAX_NOTIFY = 30
 #: 单条消息长度上限（Telegram 4096，留余量）
 MESSAGE_LIMIT = 3800
 
-# 区段标题：「🟨🟩🟦丨本月更新【国产剧】丨…」
-_HEADER_RE = re.compile(r"本月更新\s*【([^】]{1,20})】")
+# 区段标题：两种写法都要认
+#   旧版「🟨🟩🟦丨本月更新【国产剧】丨…」
+#   新版「🟨🟩🟦丨本月更新丨国产剧丨失效链接请标注提醒丨…」（2026-11 起文档改成这种）
+_HEADER_RE = re.compile(
+    r"本月更新\s*(?:【([^】]{1,20})】|[丨|｜]\s*([^丨|｜]{1,20}?)\s*(?:[丨|｜]|$))"
+)
 # 条目行：以「【4K国产剧】」开头
 _TAG_RE = re.compile(r"^【([^】]{1,20})】")
 # 年份：(2026) / （2026） / (2020-2025)
@@ -154,7 +158,10 @@ def build_item_key(name: str, season: Optional[int]) -> str:
 def parse_header_category(text: str) -> Optional[str]:
     """从区段标题行提取分类名，如「本月更新【国产剧】」→ 国产剧。"""
     match = _HEADER_RE.search(text or "")
-    return match.group(1).strip() if match else None
+    if not match:
+        return None
+    category = (match.group(1) or match.group(2) or "").strip()
+    return category or None
 
 
 def resolve_season(name: str, full_text: str = "") -> Tuple[Optional[int], str]:
@@ -387,7 +394,7 @@ class KdocsEpisodeNotify(_PluginBase):
     plugin_name = "金山文档新剧提醒"
     plugin_desc = "解析金山文档追剧表的国产剧/国外剧区段，只对新剧集发 Telegram 提醒。"
     plugin_icon = "Telegram_A.png"
-    plugin_version = "2.1.0"
+    plugin_version = "2.1.1"
     plugin_author = "mexiaow"
     author_url = "https://github.com/zoom521241/MoviePilot-Plugins"
     plugin_config_prefix = "kdocsepisodenotify_"

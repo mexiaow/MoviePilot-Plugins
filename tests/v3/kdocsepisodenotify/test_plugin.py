@@ -85,6 +85,40 @@ def test_parse_header_category():
     assert parse_header_category("【免责声明】所有视频资源") is None
 
 
+def test_parse_header_category_pipe_style():
+    """2026-11 起文档改成「本月更新丨国产剧丨…」的竖线写法。"""
+    assert (
+        parse_header_category(
+            "🟨🟩🟦丨本月更新丨国产剧丨失效链接请标注提醒丨我们会第一时间更新链接丨🧡💛💚"
+        )
+        == "国产剧"
+    )
+    assert parse_header_category("🟨🟩🟦丨本月更新丨国外剧丨🧡💛💚▂▂▂") == "国外剧"
+    assert (
+        parse_header_category("🟨🟩🟦丨本月更新丨完结剧集丨💛💚🧡▂▂▂") == "完结剧集"
+    )
+    assert (
+        parse_header_category("🟨🟩🟦丨本月更新丨电影丨🧡💛💚丨4K/2160P丨10bit丨") == "电影"
+    )
+
+
+def test_parse_sheet_rows_pipe_style_header():
+    """竖线写法的区段标题同样能切区段并只保留监控分类。"""
+    rows = [
+        ("🟨🟩🟦丨本月更新丨国产剧丨失效链接请标注提醒丨🧡💛💚", "更新时间", "百度链接"),
+        ("【4K国产剧】紫色大丽花 (2026).2160P.共12集.更新03", "新", "百度"),
+        ("【PC游戏】《GTA6》PC豪华中文版.[193.5GB]", "夸克"),
+        ("🟨🟩🟦丨本月更新丨国外剧丨🧡💛💚▂▂▂", "更新时间", "百度链接"),
+        ("【4K韩剧】梦响年代(2026).2160P.共22集.更新15", "新", "夸克"),
+        ("🟨🟩🟦丨本月更新丨电影丨🧡💛💚丨4K/2160P丨", "更新时间", "百度链接"),
+        ("【4K欧美片】纸老虎 (2026).2160P.内封中字.[16GB]", "新", "夸克"),
+    ]
+    items, headers, _ = parse_sheet_rows(rows)
+    assert [item.name for item in items] == ["紫色大丽花", "梦响年代"]
+    assert [item.category for item in items] == ["国产剧", "国外剧"]
+    assert "国产剧" in headers and "电影" in headers
+
+
 def test_item_key_ignores_punctuation_and_category():
     """去重键只看名称与季数，与分类、标点、空格无关。"""
     assert build_item_key("尚公主", None) == build_item_key("尚 公主。", 1)
