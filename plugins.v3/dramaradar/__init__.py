@@ -1,6 +1,8 @@
 import gzip
 import re
+import ssl
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -11,13 +13,16 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
 
-from app.log import logger
-from app.plugins import _PluginBase
-from app.utils.http import RequestUtils
+from app.sdk import scheduler as scheduler_sdk
+from app.sdk.config import settings
+from app.sdk.logging import logger
+from app.sdk.network import RequestUtils
+from app.sdk.plugin import _PluginBase
 
 
 MAOYAN_URL = "https://piaofang.maoyan.com/web-heat"
 MAOYAN_REFERER = "https://piaofang.maoyan.com/"
+DEFAULT_CRON = "0 9 * * *"
 
 try:
     TZ_SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -30,6 +35,17 @@ class DramaItem:
     name: str
     platform: str
     online_desc: str
+
+
+def normalize_name_key(name: str) -> str:
+    """生成用于去重的剧名键：忽略标点、空格、全半角和大小写差异。"""
+    text = unicodedata.normalize("NFKC", name or "")
+    cleaned = "".join(
+        ch
+        for ch in text
+        if not ch.isspace() and unicodedata.category(ch)[0] not in ("P", "S", "Z", "C")
+    )
+    return (cleaned or text.strip()).casefold()
 
 
 class MaoyanWebHeatParser(HTMLParser):
@@ -78,6 +94,66 @@ class MaoyanWebHeatParser(HTMLParser):
         self._buffer = []
 
 
+def extract_platform(info: str) -> str:
+    if not info:
+        return ""
+    index = info.find("上线")
+    base = info[:index] if index >= 0 else info
+    return " ".join(base.split()).strip()
+
+
+def extract_online_desc(info: str) -> str:
+    if not info:
+        return ""
+    index = info.find("上线")
+    if index < 0:
+        return ""
+    return " ".join(info[index:].split()).strip()
+
+
+def extract_online_days(online_desc: str) -> Optional[int]:
+    if not online_desc:
+        return None
+    if "上线首日" in online_desc or "上线今日" in online_desc or "上线今天" in online_desc:
+        return 1
+    match = re.search(r"上线\s*(\d+)\s*天", online_desc)
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def parse_web_heat_items(html: str) -> List[DramaItem]:
+    """解析猫眼网播热度页面，按归一化剧名去重后返回条目列表。"""
+    parser = MaoyanWebHeatParser()
+    parser.feed(html)
+    if not parser.names:
+        raise RuntimeError("未解析到任何片名，可能页面结构已变化或被反爬拦截")
+
+    unique: Dict[str, DramaItem] = {}
+    for index, name in enumerate(parser.names):
+        key = normalize_name_key(name)
+        if key in unique:
+            continue
+        raw_info = parser.infos[index] if index < len(parser.infos) else ""
+        unique[key] = DramaItem(
+            name=name,
+            platform=extract_platform(raw_info),
+            online_desc=extract_online_desc(raw_info),
+        )
+    return list(unique.values())
+
+
+def build_maoyan_ssl_context() -> ssl.SSLContext:
+    """猫眼风控会拒绝 Python/OpenSSL 3.5 默认的 TLS 1.3 ClientHello 指纹（返回 403）。
+
+    强制使用 TLS 1.2 可正常返回页面，且不依赖出口 IP 或代理。
+    """
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 class DramaRadar(_PluginBase):
     # 插件名称
     plugin_name = "新剧雷达"
@@ -86,7 +162,7 @@ class DramaRadar(_PluginBase):
     # 插件图标
     plugin_icon = "Telegram_A.png"
     # 插件版本
-    plugin_version = "1.0.1"
+    plugin_version = "2.0.0"
     # 插件作者
     plugin_author = "mexiaow"
     # 作者主页
@@ -104,7 +180,7 @@ class DramaRadar(_PluginBase):
     _api_base_url = "https://api.telegram.org"
     _chat_id = ""
     _topic_id = 0
-    _cron = "0 9 * * *"
+    _cron = DEFAULT_CRON
     _top_n = 10
     _max_online_days = 7
     _official_api_base_url = "https://api.telegram.org"
@@ -123,14 +199,14 @@ class DramaRadar(_PluginBase):
         )
         self._chat_id = str(config.get("chat_id") or "").strip()
         self._topic_id = self.__to_int(config.get("topic_id"), 0)
-        self._cron = (config.get("cron") or self._cron).strip()
+        self._cron = (config.get("cron") or DEFAULT_CRON).strip() or DEFAULT_CRON
         self._top_n = self.__normalize_top_n(config.get("top_n"))
         self._max_online_days = self.__normalize_max_online_days(config.get("max_online_days"))
 
         if self._onlyonce:
-            self.scan()
-            self._onlyonce = False
-            self.__update_config()
+            if self.__schedule_once():
+                self._onlyonce = False
+                self.__update_config()
 
     def get_state(self) -> bool:
         return self._enabled
@@ -149,7 +225,7 @@ class DramaRadar(_PluginBase):
         try:
             return [
                 {
-                    "id": "DramaRadar",
+                    "id": f"{self.__class__.__name__}.Scan",
                     "name": "新剧雷达",
                     "trigger": CronTrigger.from_crontab(self._cron),
                     "func": self.scan,
@@ -216,7 +292,7 @@ class DramaRadar(_PluginBase):
                                         "props": {
                                             "model": "cron",
                                             "label": "执行周期",
-                                            "placeholder": "0 9 * * *",
+                                            "placeholder": DEFAULT_CRON,
                                         },
                                     }
                                 ],
@@ -253,7 +329,7 @@ class DramaRadar(_PluginBase):
             "api_base_url": self._official_api_base_url,
             "chat_id": "",
             "topic_id": "",
-            "cron": "0 9 * * *",
+            "cron": DEFAULT_CRON,
             "top_n": 10,
             "max_online_days": 7,
         }
@@ -307,13 +383,16 @@ class DramaRadar(_PluginBase):
         ]
 
     def stop_service(self):
-        pass
+        try:
+            scheduler_sdk.remove_plugin_once_job(self.__class__.__name__, "scan_once")
+        except Exception as err:
+            logger.debug(f"新剧雷达：清理一次性任务失败：{err}")
 
     def scan(self):
         """扫描猫眼网播热度榜，发现新剧后发送 Telegram。"""
         try:
             html = self.__fetch_maoyan_html()
-            items = self.__parse_drama_items(html)[: self._top_n]
+            items = parse_web_heat_items(html)[: self._top_n]
             now = self.__now_shanghai()
             seen_items = self.__load_seen_items()
 
@@ -324,7 +403,9 @@ class DramaRadar(_PluginBase):
                 self.__save_last_scan(True, message, items, [])
                 return
 
-            new_items = [item for item in items if item.name not in seen_items]
+            new_items = [
+                item for item in items if normalize_name_key(item.name) not in seen_items
+            ]
             notify_items, skipped_items = self.__filter_notify_items(new_items)
             if notify_items:
                 logger.info(
@@ -372,11 +453,15 @@ class DramaRadar(_PluginBase):
             "Referer": MAOYAN_REFERER,
         }
 
+        ssl_context = build_maoyan_ssl_context()
+
         last_error: Optional[BaseException] = None
         for attempt in range(1, self._fetch_retries + 1):
             try:
                 req = urllib.request.Request(MAOYAN_URL, headers=headers, method="GET")
-                with urllib.request.urlopen(req, timeout=self._fetch_timeout) as resp:
+                with urllib.request.urlopen(
+                    req, timeout=self._fetch_timeout, context=ssl_context
+                ) as resp:
                     raw = resp.read()
                     if resp.headers.get("Content-Encoding", "").lower() == "gzip":
                         raw = gzip.decompress(raw)
@@ -391,30 +476,30 @@ class DramaRadar(_PluginBase):
 
         raise RuntimeError(f"抓取猫眼网播热度失败：{last_error}")
 
-    def __parse_drama_items(self, html: str) -> List[DramaItem]:
-        parser = MaoyanWebHeatParser()
-        parser.feed(html)
-        if not parser.names:
-            raise RuntimeError("未解析到任何片名，可能页面结构已变化或被反爬拦截")
-
-        unique: Dict[str, DramaItem] = {}
-        for index, name in enumerate(parser.names):
-            if name in unique:
-                continue
-            raw_info = parser.infos[index] if index < len(parser.infos) else ""
-            unique[name] = DramaItem(
-                name=name,
-                platform=self.__extract_platform(raw_info),
-                online_desc=self.__extract_online_desc(raw_info),
-            )
-        return list(unique.values())
-
     def __load_seen_items(self) -> Dict[str, Dict[str, str]]:
         seen_items = self.get_data("seen_items") or {}
         if not isinstance(seen_items, dict):
             logger.warning("新剧雷达历史数据格式异常，已按空记录处理")
             return {}
-        return seen_items
+
+        normalized: Dict[str, Dict[str, str]] = {}
+        for raw_name, record in seen_items.items():
+            key = normalize_name_key(str(raw_name))
+            if not key:
+                continue
+            record = record if isinstance(record, dict) else {}
+            existing = normalized.get(key)
+            if not existing:
+                normalized[key] = record
+                continue
+            first_seen = [v for v in (existing.get("first_seen"), record.get("first_seen")) if v]
+            last_seen = [v for v in (existing.get("last_seen"), record.get("last_seen")) if v]
+            normalized[key] = {
+                "first_seen": min(first_seen) if first_seen else "",
+                "last_seen": max(last_seen) if last_seen else "",
+                "last_info": existing.get("last_info") or record.get("last_info") or "",
+            }
+        return normalized
 
     def __save_seen_items(
         self,
@@ -425,8 +510,11 @@ class DramaRadar(_PluginBase):
         day = dt.strftime("%Y-%m-%d")
         updated = dict(seen_items)
         for item in items:
-            record = updated.get(item.name) or {}
-            updated[item.name] = {
+            key = normalize_name_key(item.name)
+            if not key:
+                continue
+            record = updated.get(key) or {}
+            updated[key] = {
                 "first_seen": record.get("first_seen") or day,
                 "last_seen": day,
                 "last_info": item.platform or record.get("last_info") or "",
@@ -438,7 +526,7 @@ class DramaRadar(_PluginBase):
         notify_items: List[DramaItem] = []
         skipped_items: List[DramaItem] = []
         for item in items:
-            online_days = self.__extract_online_days(item.online_desc)
+            online_days = extract_online_days(item.online_desc)
             if online_days is not None and online_days > self._max_online_days:
                 skipped_items.append(item)
             else:
@@ -470,6 +558,7 @@ class DramaRadar(_PluginBase):
                 content_type="application/json",
                 accept_type="application/json",
                 timeout=20,
+                proxies=self.__proxies(),
             ).post_res(url, json=payload)
 
             if response is None:
@@ -547,6 +636,31 @@ class DramaRadar(_PluginBase):
             }
         )
 
+    def __proxies(self) -> Optional[dict]:
+        """跟随宿主代理设置。"""
+        return getattr(settings, "PROXY", None) or None
+
+    def __schedule_once(self) -> bool:
+        """通过宿主调度器登记一次性扫描任务。"""
+        func = getattr(scheduler_sdk, "add_plugin_once_job", None)
+        if func is None:
+            logger.warning("新剧雷达：宿主不支持一次性任务接口，改为立即执行")
+            self.scan()
+            return True
+        try:
+            return bool(
+                func(
+                    self.__class__.__name__,
+                    "scan_once",
+                    self.scan,
+                    "新剧雷达执行一次",
+                    delay_seconds=3,
+                )
+            )
+        except Exception as err:
+            logger.error(f"新剧雷达：登记一次性任务失败：{err}")
+            return False
+
     @staticmethod
     def __text_col(model: str, label: str, placeholder: str, field_type: str = None) -> Dict[str, Any]:
         props = {"model": model, "label": label, "placeholder": placeholder}
@@ -568,34 +682,6 @@ class DramaRadar(_PluginBase):
         if parts:
             return f"- {item.name}（{'；'.join(parts)}）"
         return f"- {item.name}"
-
-    @staticmethod
-    def __extract_platform(info: str) -> str:
-        if not info:
-            return ""
-        index = info.find("上线")
-        base = info[:index] if index >= 0 else info
-        return " ".join(base.split()).strip()
-
-    @staticmethod
-    def __extract_online_desc(info: str) -> str:
-        if not info:
-            return ""
-        index = info.find("上线")
-        if index < 0:
-            return ""
-        return " ".join(info[index:].split()).strip()
-
-    @staticmethod
-    def __extract_online_days(online_desc: str) -> Optional[int]:
-        if not online_desc:
-            return None
-        if "上线首日" in online_desc or "上线今日" in online_desc or "上线今天" in online_desc:
-            return 1
-        match = re.search(r"上线\s*(\d+)\s*天", online_desc)
-        if not match:
-            return None
-        return int(match.group(1))
 
     @staticmethod
     def __normalize_api_base_url(api_base_url: str) -> str:
@@ -642,3 +728,16 @@ class DramaRadar(_PluginBase):
             return int(value)
         except (TypeError, ValueError):
             return default
+
+
+__all__ = [
+    "DramaRadar",
+    "DramaItem",
+    "MaoyanWebHeatParser",
+    "normalize_name_key",
+    "parse_web_heat_items",
+    "extract_platform",
+    "extract_online_desc",
+    "extract_online_days",
+    "build_maoyan_ssl_context",
+]

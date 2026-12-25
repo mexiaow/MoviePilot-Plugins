@@ -1,4 +1,20 @@
 {
+  "DramaRadar": {
+    "name": "新剧雷达",
+    "description": "定时监控猫眼网播热度榜，发现新剧后直发 Telegram。",
+    "labels": "消息通知,Telegram,新剧监控",
+    "version": "2.0.0",
+    "icon": "Telegram_A.png",
+    "author": "mexiaow",
+    "level": 1,
+    "system_version": ">=3.0.0",
+    "history": {
+      "v2.0.0": "适配 MoviePilot V3（app.sdk 接口），强制 TLS 1.2 规避猫眼风控 403，片名去重忽略标点与空格差异",
+      "v1.0.2": "修复 Python/OpenSSL 3.5 默认 TLS 1.3 指纹被猫眼风控拒绝导致的 403",
+      "v1.0.1": "新增通知上线天数配置，支持跳过超过指定上线天数的新剧通知",
+      "v1.0.0": "新增新剧雷达插件，支持猫眼网播热度榜定时扫描、首次基线、插件数据去重和 Telegram 群组/话题直发"
+    }
+  },
   "KdocsEpisodeNotify": {
     "name": "金山文档新剧提醒",
     "description": "解析金山文档追剧表的国产剧/国外剧区段，只对新剧集发送 Telegram 提醒。",

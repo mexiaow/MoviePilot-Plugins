@@ -7,9 +7,9 @@ MoviePilot 插件集合，同时提供 V3 与 V2 两套实现。
 | 插件 | 目录 | 说明 |
 | --- | --- | --- |
 | 金山文档新剧提醒 | `plugins.v3/kdocsepisodenotify/` | 解析金山文档追剧表，新剧出现时发送 Telegram 提醒 |
+| 新剧雷达 | `plugins.v3/dramaradar/` | 监控猫眼网播热度榜，新剧出现时发送 Telegram 提醒 |
 | Emby入库日报 | `plugins.v2/embydailyreports/` | 定时统计入库记录并发送到 Telegram 话题 |
 | Telegram话题推送 | `plugins.v2/telegramtopicpush/` | 按关键词把 MoviePilot 通知分流到 Telegram 话题 |
-| 新剧雷达 | `plugins.v2/dramaradar/` | 监控猫眼网播热度榜，新剧出现时发送 Telegram 提醒 |
 
 各插件的配置项与行为说明见对应目录下的 `README.md`。
 
@@ -17,16 +17,19 @@ MoviePilot 插件集合，同时提供 V3 与 V2 两套实现。
 
 ```text
 plugins.v3/
+├── dramaradar/
+│   ├── __init__.py
+│   └── README.md
 └── kdocsepisodenotify/
     ├── __init__.py
     ├── pyproject.toml        # 额外依赖
     └── README.md
 
 plugins.v2/
-├── dramaradar/
 ├── embydailyreports/
 └── telegramtopicpush/
 
+tests/v3/dramaradar/          # 新剧雷达单测
 tests/v3/kdocsepisodenotify/  # V3 插件单测
 
 package.v3.json               # V3 插件市场索引
